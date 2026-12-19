@@ -1,0 +1,14 @@
+pandas
+numpy
+scipy
+requests
+yfinance
+statsmodels
+arch
+matplotlib
+jsonschema
+pyyaml
+pandas-ta
+scikit-learn
+vectorbt
+plotly<6
