@@ -393,6 +393,41 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
     return "\n".join(lines)
 
 
+def signal_rank(s: dict) -> tuple:
+    """En iyi sinyal en ustte: once trend yonlu, sonra yatay, sonra karsi trend; esitlikte
+    mum/ATR buyuk olan (mum ne kadar guclu)."""
+    t = {"EVET": 0, "YATAY": 1}.get(s["trend_aligned"], 2)
+    return (t, -(s["range_atr"] or 0), s["symbol"])
+
+
+def format_table(signals: list[dict], errors: list[str], now: datetime) -> str:
+    """Telefonda okunakli Markdown tablo; en iyi sinyal en ustte."""
+    tr_time = (now + timedelta(hours=3)).strftime("%d.%m %H:%M") + " TSI"
+    if not signals:
+        out = f"**1S YUTAN MUM TARAMASI ({tr_time})**: yeni sinyal yok."
+    else:
+        aligned = sum(s["trend_aligned"] == "EVET" for s in signals)
+        lines = [f"**1S YUTAN MUM SINYALLERI ({tr_time})**: {len(signals)} sinyal, {aligned} trend yonlu", "",
+                 "| # | Sembol | Yon | Trend yonlu | Mum/ATR | ATR14 | Kapanis | Pazar | Kaynak |",
+                 "|---|---|---|---|---|---|---|---|---|"]
+        mk = {"KRIPTO": "Kripto", "HISSE/EMTIA VADELI": "Hisse", "FOREX": "Forex", "EMTIA": "Emtia",
+              "ENDEKS": "Endeks"}
+        for i, s in enumerate(sorted(signals, key=signal_rank), 1):
+            yon = "🟢 BOGA" if s["side"] == "BOGA" else "🔴 AYI"
+            ty = {"EVET": "✅ Evet", "YATAY": "➖ Yatay"}.get(s["trend_aligned"], "❌ Karsi")
+            bar_tr = (datetime.strptime(s["bar_close_utc"], "%Y-%m-%d %H:%M") + timedelta(hours=3)).strftime("%H:%M")
+            sym = s["symbol"].replace("USDT", "") if s["market"] in ("KRIPTO", "HISSE/EMTIA VADELI") else s["symbol"]
+            src = s.get("src") or ("Yahoo" if s["market"] in ("FOREX", "ENDEKS") else "")
+            lines.append(f"| {i} | **{sym}** | {yon} | {ty} | {s['range_atr']:.2f} | {fmt_atr(s['atr14'])} | "
+                         f"{fmt_price(s['close'])} ({bar_tr}) | {mk.get(s['market'], s['market'])} | {src} |")
+        lines += ["", "Siralama: trend yonlu > yatay > karsi trend; esitlikte mum/ATR buyuk olan ustte. "
+                  "Trend: EMA50/EMA200 (1S). Yatirim tavsiyesi degildir."]
+        out = "\n".join(lines)
+    if errors:
+        out += "\n\nUyari: " + "; ".join(errors)
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--window", type=int, default=60, help="raporlanacak mum kapanis penceresi (dk)")
@@ -403,6 +438,7 @@ def main() -> int:
     ap.add_argument("--no-crypto", action="store_true")
     ap.add_argument("--no-yahoo", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--plain", action="store_true", help="tablo yerine eski duz metin cikti")
     ap.add_argument("--now", help="test icin UTC zaman, ornek 2026-12-21T10:05")
     args = ap.parse_args()
 
@@ -444,7 +480,7 @@ def main() -> int:
     if args.json:
         print(json.dumps({"now_utc": now.isoformat(), "signals": signals, "errors": errors}, ensure_ascii=False, indent=1))
     else:
-        print(format_report(signals, errors, now))
+        print(format_report(signals, errors, now) if args.plain else format_table(signals, errors, now))
     return 0
 
 
