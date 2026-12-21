@@ -127,80 +127,47 @@ def fetch_yahoo(tickers: list[str]) -> dict[str, pd.DataFrame]:
     return out
 
 
-# ---------------------------------------------------------------- data: Bybit
-BYBIT_HOSTS = ["https://api.bybit.com", "https://api.bytick.com"]
-
-
-def _bybit_get(path: str) -> dict:
-    last = None
-    for host in BYBIT_HOSTS:
-        try:
-            req = urllib.request.Request(host + path, headers={"User-Agent": "engulfing-scanner/1.0"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                data = json.loads(r.read().decode())
-            if data.get("retCode") == 0:
-                return data["result"]
-            last = RuntimeError(str(data)[:200])
-        except Exception as e:  # noqa: BLE001
-            last = e
-    raise RuntimeError(f"Bybit erisilemedi: {last}")
-
-
-def bybit_top_symbols(n: int) -> list[str]:
-    res = _bybit_get("/v5/market/tickers?category=linear")
-    rows = [r for r in res["list"] if r["symbol"].endswith("USDT")]
-    rows.sort(key=lambda r: float(r.get("turnover24h") or 0), reverse=True)
-    return [r["symbol"] for r in rows[:n]]
-
-
-def fetch_bybit(symbol: str) -> pd.DataFrame:
-    res = _bybit_get(f"/v5/market/kline?category=linear&symbol={symbol}&interval=60&limit=400")
-    rows = res["list"]  # newest first: [start, open, high, low, close, volume, turnover]
-    df = pd.DataFrame(rows, columns=["t", "Open", "High", "Low", "Close", "V", "TO"]).iloc[::-1]
-    df.index = pd.to_datetime(df["t"].astype("int64"), unit="ms", utc=True)
-    return df[["Open", "High", "Low", "Close"]].astype(float)
-
-
-# ---------------------------------------------------------------- data: OKX (Bybit erisilemezse)
+# ---------------------------------------------------------------- data: OKX
+# Bybit bulut sunucusunun ulkesini engelledigi icin kripto ve hisse vadeli verisi OKX USDT perpetual'larindan.
 OKX_HOSTS = ["https://www.okx.com", "https://aws.okx.com"]
 
 
 def _okx_get(path: str) -> list:
     last = None
     for host in OKX_HOSTS:
-        try:
-            req = urllib.request.Request(host + path, headers={"User-Agent": "engulfing-scanner/1.0"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                data = json.loads(r.read().decode())
-            if data.get("code") == "0":
-                return data["data"]
-            last = RuntimeError(str(data)[:200])
-        except Exception as e:  # noqa: BLE001
-            last = e
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(host + path, headers={"User-Agent": "engulfing-scanner/1.0"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    data = json.loads(r.read().decode())
+                if data.get("code") == "0":
+                    return data["data"]
+                last = RuntimeError(str(data)[:200])
+            except Exception as e:  # noqa: BLE001
+                last = e
+            time.sleep(1 + attempt)
     raise RuntimeError(f"OKX erisilemedi: {last}")
 
 
-def okx_top_symbols(n: int) -> list[str]:
-    rows = [r for r in _okx_get("/api/v5/market/tickers?instType=SWAP") if r["instId"].endswith("-USDT-SWAP")]
-    rows.sort(key=lambda r: float(r.get("volCcy24h") or 0) * float(r.get("last") or 0), reverse=True)
-    return [r["instId"] for r in rows[:n]]
+def okx_universe(n_crypto: int, n_stock: int) -> list[tuple[str, str]]:
+    """(instId, pazar) listesi: hacme gore ilk n kripto (kategori 1) ve ilk n hisse (kategori 3) USDT perp."""
+    cat = {x["instId"]: x.get("instCategory") for x in _okx_get("/api/v5/public/instruments?instType=SWAP")
+           if x["instId"].endswith("-USDT-SWAP") and x.get("state") == "live"}
+    vol = {r["instId"]: float(r.get("volCcy24h") or 0) * float(r.get("last") or 0)
+           for r in _okx_get("/api/v5/market/tickers?instType=SWAP")}
+    out = []
+    for code, n, label in (("1", n_crypto, "KRIPTO"), ("3", n_stock, "HISSE VADELI")):
+        ids = sorted((i for i, c in cat.items() if c == code), key=lambda i: vol.get(i, 0), reverse=True)
+        out += [(i, label) for i in ids[:n]]
+    return out
 
 
 def fetch_okx(inst_id: str) -> pd.DataFrame:
     rows = _okx_get(f"/api/v5/market/candles?instId={inst_id}&bar=1H&limit=300")
-    # newest first: [ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm]
+    # en yeni once: [ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm]
     df = pd.DataFrame([r[:5] for r in rows], columns=["t", "Open", "High", "Low", "Close"]).iloc[::-1]
     df.index = pd.to_datetime(df["t"].astype("int64"), unit="ms", utc=True)
     return df[["Open", "High", "Low", "Close"]].astype(float)
-
-
-def crypto_source(n: int):
-    """Bybit'i dener; erisilemezse OKX. (kaynak_adi, semboller, fetch_fn, gosterim_adi_fn) dondurur."""
-    try:
-        return "Bybit", bybit_top_symbols(n), fetch_bybit, lambda s: s
-    except Exception:  # noqa: BLE001
-        syms = okx_top_symbols(n)
-        return "OKX", syms, fetch_okx, lambda s: s.replace("-USDT-SWAP", "USDT")
 
 
 # ---------------------------------------------------------------- formatting
@@ -213,7 +180,11 @@ def fmt_price(x: float) -> str:
 
 
 def fmt_atr(x: float) -> str:
-    return f"{x:,.2f}" if x >= 100 else f"{x:.4g}"
+    if x >= 100:
+        return f"{x:,.2f}"
+    if x >= 0.001:
+        return f"{x:.4g}"
+    return f"{x:.10f}".rstrip("0")
 
 
 def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
@@ -222,7 +193,7 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
         lines = [f"1S YUTAN MUM TARAMASI ({tr_time} TSI): yeni sinyal yok."]
     else:
         lines = [f"1S YUTAN MUM SINYALLERI ({tr_time} TSI) - {len(signals)} sinyal"]
-        order = {"KRIPTO": 0, "FOREX": 1, "EMTIA": 2, "ENDEKS": 3}
+        order = {"KRIPTO": 0, "HISSE": 1, "FOREX": 2, "EMTIA": 3, "ENDEKS": 4}
         signals.sort(key=lambda s: (order.get(s["market"].split(" ")[0], 9),s["trend_aligned"] != "EVET", s["symbol"]))
         cur = None
         for s in signals:
@@ -244,7 +215,8 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--window", type=int, default=60, help="raporlanacak mum kapanis penceresi (dk)")
-    ap.add_argument("--bybit-top", type=int, default=30, help="hacme gore ilk N Bybit USDT perp")
+    ap.add_argument("--crypto-top", type=int, default=100, help="hacme gore ilk N kripto USDT perp (OKX)")
+    ap.add_argument("--stock-top", type=int, default=100, help="hacme gore ilk N hisse USDT perp (OKX)")
     ap.add_argument("--no-crypto", action="store_true")
     ap.add_argument("--no-yahoo", action="store_true")
     ap.add_argument("--json", action="store_true")
@@ -272,15 +244,15 @@ def main() -> int:
 
     if not args.no_crypto:
         try:
-            src, syms, fetch, disp = crypto_source(args.bybit_top)
-            for sym in syms:
+            for inst, label in okx_universe(args.crypto_top, args.stock_top):
+                name = inst.replace("-USDT-SWAP", "USDT")
                 try:
-                    s = evaluate(disp(sym), f"KRIPTO ({src})", fetch(sym), now, args.window)
-                    if s:
-                        signals.append(s)
+                    sig = evaluate(name, label, fetch_okx(inst), now, args.window)
+                    if sig:
+                        signals.append(sig)
                 except Exception as e:  # noqa: BLE001
-                    errors.append(f"{disp(sym)}: {str(e)[:80]}")
-                time.sleep(0.12)
+                    errors.append(f"{name}: {str(e)[:80]}")
+                time.sleep(0.07)
         except Exception as e:  # noqa: BLE001
             errors.append(str(e)[:160])
 
