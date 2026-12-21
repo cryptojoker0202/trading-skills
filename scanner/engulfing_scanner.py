@@ -38,8 +38,7 @@ YAHOO_UNIVERSE = {
         "USDTRY": "USDTRY=X", "EURTRY": "EURTRY=X",
     },
     "EMTIA": {
-        "ALTIN": "GC=F", "GUMUS": "SI=F", "BAKIR": "HG=F", "PLATIN": "PL=F",
-        "WTI PETROL": "CL=F", "BRENT": "BZ=F", "DOGALGAZ": "NG=F",
+        "BAKIR": "HG=F", "PLATIN": "PL=F",
     },
     "ENDEKS": {
         "S&P500 (ES)": "ES=F", "NASDAQ100 (NQ)": "NQ=F", "DOW (YM)": "YM=F",
@@ -133,6 +132,11 @@ def fetch_yahoo(tickers: list[str]) -> dict[str, pd.DataFrame]:
 # ---------------------------------------------------------------- data: OKX
 # Bybit bulut sunucusunun ulkesini engelledigi icin kripto ve hisse vadeli verisi OKX USDT perpetual'larindan.
 OKX_HOSTS = ["https://www.okx.com", "https://aws.okx.com"]
+# Gercek zamanli emtia: Yahoo'daki gecikmeli vadeliler yerine her saat sabit taranir.
+OKX_COMMODITIES = {
+    "XAU-USDT-SWAP": "ALTIN (XAU)", "XAG-USDT-SWAP": "GUMUS (XAG)",
+    "CL-USDT-SWAP": "WTI PETROL (CL)", "BZ-USDT-SWAP": "BRENT (BZ)", "NG-USDT-SWAP": "DOGALGAZ (NG)",
+}
 
 
 def _okx_get(path: str) -> list:
@@ -152,17 +156,18 @@ def _okx_get(path: str) -> list:
     raise RuntimeError(f"OKX erisilemedi: {last}")
 
 
-def okx_universe(n_crypto: int, n_stock: int) -> list[tuple[str, str]]:
+def okx_universe(n_crypto: int, n_stock: int) -> list[tuple[str, str, str]]:
     """(instId, pazar) listesi: hacme gore ilk n kripto ve ilk n hisse+emtia USDT perp."""
     cat = {x["instId"]: x.get("instCategory") for x in _okx_get("/api/v5/public/instruments?instType=SWAP")
            if x["instId"].endswith("-USDT-SWAP") and x.get("state") == "live"}
     vol = {r["instId"]: float(r.get("volCcy24h") or 0) * float(r.get("last") or 0)
            for r in _okx_get("/api/v5/market/tickers?instType=SWAP")}
-    out = []
-    # OKX instCategory: 1 kripto, 3 hisse, 4 emtia
+    out = [(i, "EMTIA", n) for i, n in OKX_COMMODITIES.items() if i in cat]
+    # OKX instCategory: 1 kripto, 3 hisse, 4 emtia (sabit emtialar ilk-N listesine tekrar girmez)
     for codes, n, label in ((("1",), n_crypto, "KRIPTO"), (("3", "4"), n_stock, "HISSE/EMTIA VADELI")):
-        ids = sorted((i for i, c in cat.items() if c in codes), key=lambda i: vol.get(i, 0), reverse=True)
-        out += [(i, label) for i in ids[:n]]
+        ids = sorted((i for i, c in cat.items() if c in codes and i not in OKX_COMMODITIES),
+                     key=lambda i: vol.get(i, 0), reverse=True)
+        out += [(i, label, i.replace("-USDT-SWAP", "USDT")) for i in ids[:n]]
     return out
 
 
@@ -249,8 +254,7 @@ def main() -> int:
 
     if not args.no_crypto:
         try:
-            for inst, label in okx_universe(args.crypto_top, args.stock_top):
-                name = inst.replace("-USDT-SWAP", "USDT")
+            for inst, label, name in okx_universe(args.crypto_top, args.stock_top):
                 try:
                     sig = evaluate(name, label, fetch_okx(inst), now, args.window)
                     if sig:
