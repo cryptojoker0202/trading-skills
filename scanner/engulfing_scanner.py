@@ -7,6 +7,9 @@ tepeye VE dibinden daha dusuk dibe sahip mumdur.
   - Kapanis < acilis  -> YUTAN AYI
   - Kapanis = acilis  -> yon yok, raporlanmaz
 
+Veri: Bybit USDT perpetual (kripto, hisse, emtia) Coinalyze uzerinden; Bybit'te olmayan
+forex ve endeksler Yahoo'dan. Coinalyze erisilemezse OKX yedek olarak kullanilir.
+
 Her sembol icin yalnizca son KAPANMIS 1 saatlik mum incelenir ve yalnizca
 kapanisi son `--window` dakika icinde olan mumlar raporlanir. Saatlik calistirmada
 her mum bir kez raporlanir; hafta sonu kapali piyasalar sinyal uretmez.
@@ -24,6 +27,7 @@ import argparse
 import json
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -36,9 +40,6 @@ YAHOO_UNIVERSE = {
         "NZDUSD": "NZDUSD=X", "EURJPY": "EURJPY=X", "GBPJPY": "GBPJPY=X",
         "EURGBP": "EURGBP=X", "AUDJPY": "AUDJPY=X", "EURCHF": "EURCHF=X",
         "USDTRY": "USDTRY=X", "EURTRY": "EURTRY=X",
-    },
-    "EMTIA": {
-        "BAKIR": "HG=F", "PLATIN": "PL=F",
     },
     "ENDEKS": {
         "S&P500 (ES)": "ES=F", "NASDAQ100 (NQ)": "NQ=F", "DOW (YM)": "YM=F",
@@ -129,8 +130,90 @@ def fetch_yahoo(tickers: list[str]) -> dict[str, pd.DataFrame]:
     return out
 
 
-# ---------------------------------------------------------------- data: OKX
-# Bybit bulut sunucusunun ulkesini engelledigi icin kripto ve hisse vadeli verisi OKX USDT perpetual'larindan.
+# ---------------------------------------------------------------- data: Bybit (Coinalyze uzerinden)
+# Bybit API bulut sunucusunun ulkesini engelledigi icin Bybit USDT perpetual mumlari Coinalyze'dan
+# (api.coinalyze.net, anahtar ortamin ag sirri olarak proxy tarafindan eklenir), hacim siralamasi ve
+# kripto / hisse-emtia ayrimi CoinGecko'dan (rwa_id dolu = hisse/ETF/emtia).
+BYBIT_COMMODITIES = {
+    "XAUUSDT": "ALTIN (XAU)", "XAGUSDT": "GUMUS (XAG)", "CLUSDT": "WTI PETROL (CL)",
+    "BZUSDT": "BRENT (BZ)", "NATGASUSDT": "DOGALGAZ (NATGAS)", "XCUUSDT": "BAKIR (XCU)",
+    "XPTUSDT": "PLATIN (XPT)",
+}
+# CoinGecko'nun yanlislikla hisse (rwa) olarak etiketledigi kripto pariteler
+CRYPTO_OVERRIDE = {"COMPUSDT"}
+COINALYZE = "https://api.coinalyze.net/v1"
+
+
+def _http_json(url: str, tries: int = 6):
+    import os
+    headers = {"User-Agent": "engulfing-scanner/1.0"}
+    if os.environ.get("COINALYZE_API_KEY") and "coinalyze" in url:
+        headers["api_key"] = os.environ["COINALYZE_API_KEY"]
+    last = None
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            last = e
+            wait = float(e.headers.get("Retry-After") or 0) if e.code == 429 else 0
+            time.sleep(min(max(wait, 2 + 2 * attempt), 65))
+        except Exception as e:  # noqa: BLE001
+            last = e
+            time.sleep(2 + 2 * attempt)
+    raise RuntimeError(f"{url.split('?')[0]}: {last}")
+
+
+def bybit_universe(n_crypto: int, n_stock: int) -> list[tuple[str, str, str]]:
+    """(coinalyze sembolu, pazar, ad): sabit emtialar + hacme gore ilk n kripto + ilk n hisse/emtia."""
+    markets = {m["symbol_on_exchange"]: m["symbol"] for m in _http_json(f"{COINALYZE}/future-markets")
+               if m["exchange"] == "6" and m.get("is_perpetual") and m["quote_asset"] == "USDT"
+               and m.get("has_ohlcv_data", True)}
+    cg = _http_json("https://api.coingecko.com/api/v3/derivatives/exchanges/bybit?include_tickers=unexpired")
+    tick = [t for t in cg["tickers"] if t.get("contract_type") == "perpetual" and t.get("target") == "USDT"
+            and t["symbol"] in markets]
+    tick.sort(key=lambda t: float((t.get("converted_volume") or {}).get("usd") or 0), reverse=True)
+    out = [(markets[s], "EMTIA", n) for s, n in BYBIT_COMMODITIES.items() if s in markets]
+    is_rwa = lambda t: bool(t.get("rwa_id")) and t["symbol"] not in CRYPTO_OVERRIDE  # noqa: E731
+    crypto = [t["symbol"] for t in tick if not is_rwa(t)]
+    stock = [t["symbol"] for t in tick if is_rwa(t) and t["symbol"] not in BYBIT_COMMODITIES]
+    out += [(markets[s], "KRIPTO", s) for s in crypto[:n_crypto]]
+    out += [(markets[s], "HISSE/EMTIA VADELI", s) for s in stock[:n_stock]]
+    return out
+
+
+def fetch_coinalyze(symbols: list[str], now: datetime) -> dict[str, pd.DataFrame]:
+    to = int(now.timestamp())
+    out = {}
+    for i in range(0, len(symbols), 20):  # en fazla 20 sembol / istek, 40 istek / dk
+        chunk = symbols[i:i + 20]
+        url = f"{COINALYZE}/ohlcv-history?symbols={','.join(chunk)}&interval=1hour&from={to - 300 * 3600}&to={to}"
+        # Coinalyze hiz siniri sembol basina (~40/dk); 429 gelirse Retry-After kadar beklenir
+        for item in _http_json(url):
+            h = item.get("history") or []
+            if not h:
+                continue
+            df = pd.DataFrame(h).rename(columns={"o": "Open", "h": "High", "l": "Low", "c": "Close"})
+            df.index = pd.to_datetime(df["t"].astype("int64"), unit="s", utc=True)
+            out[item["symbol"]] = df[["Open", "High", "Low", "Close"]].astype(float).sort_index()
+    return out
+
+
+def scan_bybit(n_crypto: int, n_stock: int, now: datetime, window: int, signals: list, errors: list) -> None:
+    uni = bybit_universe(n_crypto, n_stock)
+    data = fetch_coinalyze([u[0] for u in uni], now)
+    missing = [name for sym, _, name in uni if sym not in data]
+    if missing:
+        errors.append("Bybit veri yok: " + ", ".join(missing[:15]))
+    for sym, label, name in uni:
+        if sym in data:
+            sig = evaluate(name, label, data[sym], now, window)
+            if sig:
+                signals.append(sig)
+
+
+# ---------------------------------------------------------------- data: OKX (yedek)
+# Coinalyze/CoinGecko erisilemezse kripto ve hisse vadeli verisi OKX USDT perpetual'larindan.
 OKX_HOSTS = ["https://www.okx.com", "https://aws.okx.com"]
 # Gercek zamanli emtia: Yahoo'daki gecikmeli vadeliler yerine her saat sabit taranir.
 OKX_COMMODITIES = {
@@ -224,8 +307,9 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--window", type=int, default=60, help="raporlanacak mum kapanis penceresi (dk)")
-    ap.add_argument("--crypto-top", type=int, default=75, help="hacme gore ilk N kripto USDT perp (OKX)")
-    ap.add_argument("--stock-top", type=int, default=50, help="hacme gore ilk N hisse+emtia USDT perp (OKX)")
+    ap.add_argument("--crypto-top", type=int, default=75, help="hacme gore ilk N kripto USDT perp (Bybit)")
+    ap.add_argument("--stock-top", type=int, default=50, help="hacme gore ilk N hisse+emtia USDT perp (Bybit)")
+    ap.add_argument("--source", choices=["bybit", "okx"], default="bybit", help="vadeli veri kaynagi")
     ap.add_argument("--no-crypto", action="store_true")
     ap.add_argument("--no-yahoo", action="store_true")
     ap.add_argument("--json", action="store_true")
@@ -252,7 +336,14 @@ def main() -> int:
             if s:
                 signals.append(s)
 
-    if not args.no_crypto:
+    if not args.no_crypto and args.source == "bybit":
+        try:
+            scan_bybit(args.crypto_top, args.stock_top, now, args.window, signals, errors)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"Bybit (Coinalyze) alinamadi, OKX yedegi kullanildi: {str(e)[:120]}")
+            args.source = "okx"
+
+    if not args.no_crypto and args.source == "okx":
         try:
             for inst, label, name in okx_universe(args.crypto_top, args.stock_top):
                 try:
