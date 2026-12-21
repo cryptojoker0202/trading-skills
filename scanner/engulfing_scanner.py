@@ -216,7 +216,7 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--window", type=int, default=60, help="raporlanacak mum kapanis penceresi (dk)")
-    ap.add_argument("--crypto-top", type=int, default=50, help="hacme gore ilk N kripto USDT perp (OKX)")
+    ap.add_argument("--crypto-top", type=int, default=75, help="hacme gore ilk N kripto USDT perp (OKX)")
     ap.add_argument("--stock-top", type=int, default=50, help="hacme gore ilk N hisse+emtia USDT perp (OKX)")
     ap.add_argument("--no-crypto", action="store_true")
     ap.add_argument("--no-yahoo", action="store_true")
