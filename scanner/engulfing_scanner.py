@@ -8,7 +8,13 @@ tepeye VE dibinden daha dusuk dibe sahip mumdur.
   - Kapanis = acilis  -> yon yok, raporlanmaz
 
 Veri: Bybit USDT perpetual (kripto, hisse, emtia) Coinalyze uzerinden; Bybit'te olmayan
-forex ve endeksler Yahoo'dan. Coinalyze erisilemezse OKX yedek olarak kullanilir.
+forex ve endeksler Yahoo'dan. Coinalyze erisilemezse Bybit sinyali verilmez, hata raporlanir.
+
+Coinalyze ucretsiz plani dakikada 40 sembol verdigi icin iki bolum:
+  --part 1 --wait 10 : :58'de baslar, saat basi +10 sn'de emtia + forex + endeks + en hacimli
+                       20 kripto + 10 hisse (37 Bybit sembolu) -> saat basi ~1 dk gece bildirim
+  --part 2 --wait 72 : :59'da baslar, saat basi +72 sn'den itibaren kalan 95 Bybit paritesi
+                       (kota acildikca) -> saat basi ~3-4 dk gece bildirim
 
 Her sembol icin yalnizca son KAPANMIS 1 saatlik mum incelenir ve yalnizca
 kapanisi son `--window` dakika icinde olan mumlar raporlanir. Saatlik calistirmada
@@ -142,6 +148,21 @@ BYBIT_COMMODITIES = {
 # CoinGecko'nun yanlislikla hisse (rwa) olarak etiketledigi kripto pariteler
 CRYPTO_OVERRIDE = {"COMPUSDT"}
 COINALYZE = "https://api.coinalyze.net/v1"
+# Coinalyze ucretsiz plan: dakikada 40 sembol. 1. bolum 37 sembol (7 emtia + 20 kripto + 10 hisse)
+PRIO_CRYPTO, PRIO_STOCK = 20, 10
+CZ_PER_MIN = 40
+_cz_log: list[tuple[float, int]] = []  # (zaman, sembol sayisi) - kota takibi
+
+
+def _cz_pace(n: int) -> None:
+    """Son 61 sn'de istenen sembol + n, dakikalik kotayi asacaksa yer acilana kadar bekler."""
+    while True:
+        t = time.time()
+        _cz_log[:] = [(a, b) for a, b in _cz_log if t - a < 61]
+        if sum(b for _, b in _cz_log) + n <= CZ_PER_MIN:
+            _cz_log.append((t, n))
+            return
+        time.sleep(max(0.5, 61 - (t - _cz_log[0][0])))
 
 
 def _http_json(url: str, tries: int = 6):
@@ -164,8 +185,9 @@ def _http_json(url: str, tries: int = 6):
     raise RuntimeError(f"{url.split('?')[0]}: {last}")
 
 
-def bybit_universe(n_crypto: int, n_stock: int) -> list[tuple[str, str, str]]:
+def bybit_universe(n_crypto: int, n_stock: int):
     """(coinalyze sembolu, pazar, ad): sabit emtialar + hacme gore ilk n kripto + ilk n hisse/emtia."""
+    _cz_pace(1)
     markets = {m["symbol_on_exchange"]: m["symbol"] for m in _http_json(f"{COINALYZE}/future-markets")
                if m["exchange"] == "6" and m.get("is_perpetual") and m["quote_asset"] == "USDT"
                and m.get("has_ohlcv_data", True)}
@@ -177,9 +199,12 @@ def bybit_universe(n_crypto: int, n_stock: int) -> list[tuple[str, str, str]]:
     is_rwa = lambda t: bool(t.get("rwa_id")) and t["symbol"] not in CRYPTO_OVERRIDE  # noqa: E731
     crypto = [t["symbol"] for t in tick if not is_rwa(t)]
     stock = [t["symbol"] for t in tick if is_rwa(t) and t["symbol"] not in BYBIT_COMMODITIES]
-    out += [(markets[s], "KRIPTO", s) for s in crypto[:n_crypto]]
-    out += [(markets[s], "HISSE/EMTIA VADELI", s) for s in stock[:n_stock]]
-    return out
+    crypto = [(markets[s], "KRIPTO", s) for s in crypto[:n_crypto]]
+    stock = [(markets[s], "HISSE/EMTIA VADELI", s) for s in stock[:n_stock]]
+    # 1. bolum (oncelikli, saat basi hemen): emtialar + en hacimli PRIO_CRYPTO kripto + PRIO_STOCK hisse
+    part1 = out + crypto[:PRIO_CRYPTO] + stock[:PRIO_STOCK]
+    part2 = crypto[PRIO_CRYPTO:] + stock[PRIO_STOCK:]
+    return part1, part2
 
 
 def fetch_coinalyze(symbols: list[str], now: datetime) -> dict[str, pd.DataFrame]:
@@ -187,6 +212,7 @@ def fetch_coinalyze(symbols: list[str], now: datetime) -> dict[str, pd.DataFrame
     out = {}
     for i in range(0, len(symbols), 20):  # en fazla 20 sembol / istek, 40 istek / dk
         chunk = symbols[i:i + 20]
+        _cz_pace(len(chunk))
         url = f"{COINALYZE}/ohlcv-history?symbols={','.join(chunk)}&interval=1hour&from={to - 300 * 3600}&to={to}"
         # Coinalyze hiz siniri sembol basina (~40/dk); 429 gelirse Retry-After kadar beklenir
         for item in _http_json(url):
@@ -199,8 +225,7 @@ def fetch_coinalyze(symbols: list[str], now: datetime) -> dict[str, pd.DataFrame
     return out
 
 
-def scan_bybit(n_crypto: int, n_stock: int, now: datetime, window: int, signals: list, errors: list) -> None:
-    uni = bybit_universe(n_crypto, n_stock)
+def scan_bybit(uni: list, now: datetime, window: int, signals: list, errors: list) -> None:
     data = fetch_coinalyze([u[0] for u in uni], now)
     missing = [name for sym, _, name in uni if sym not in data]
     if missing:
@@ -212,54 +237,15 @@ def scan_bybit(n_crypto: int, n_stock: int, now: datetime, window: int, signals:
                 signals.append(sig)
 
 
-# ---------------------------------------------------------------- data: OKX (yedek)
-# Coinalyze/CoinGecko erisilemezse kripto ve hisse vadeli verisi OKX USDT perpetual'larindan.
-OKX_HOSTS = ["https://www.okx.com", "https://aws.okx.com"]
-# Gercek zamanli emtia: Yahoo'daki gecikmeli vadeliler yerine her saat sabit taranir.
-OKX_COMMODITIES = {
-    "XAU-USDT-SWAP": "ALTIN (XAU)", "XAG-USDT-SWAP": "GUMUS (XAG)",
-    "CL-USDT-SWAP": "WTI PETROL (CL)", "BZ-USDT-SWAP": "BRENT (BZ)", "NG-USDT-SWAP": "DOGALGAZ (NG)",
-}
-
-
-def _okx_get(path: str) -> list:
-    last = None
-    for host in OKX_HOSTS:
-        for attempt in range(3):
-            try:
-                req = urllib.request.Request(host + path, headers={"User-Agent": "engulfing-scanner/1.0"})
-                with urllib.request.urlopen(req, timeout=15) as r:
-                    data = json.loads(r.read().decode())
-                if data.get("code") == "0":
-                    return data["data"]
-                last = RuntimeError(str(data)[:200])
-            except Exception as e:  # noqa: BLE001
-                last = e
-            time.sleep(1 + attempt)
-    raise RuntimeError(f"OKX erisilemedi: {last}")
-
-
-def okx_universe(n_crypto: int, n_stock: int) -> list[tuple[str, str, str]]:
-    """(instId, pazar) listesi: hacme gore ilk n kripto ve ilk n hisse+emtia USDT perp."""
-    cat = {x["instId"]: x.get("instCategory") for x in _okx_get("/api/v5/public/instruments?instType=SWAP")
-           if x["instId"].endswith("-USDT-SWAP") and x.get("state") == "live"}
-    vol = {r["instId"]: float(r.get("volCcy24h") or 0) * float(r.get("last") or 0)
-           for r in _okx_get("/api/v5/market/tickers?instType=SWAP")}
-    out = [(i, "EMTIA", n) for i, n in OKX_COMMODITIES.items() if i in cat]
-    # OKX instCategory: 1 kripto, 3 hisse, 4 emtia (sabit emtialar ilk-N listesine tekrar girmez)
-    for codes, n, label in ((("1",), n_crypto, "KRIPTO"), (("3", "4"), n_stock, "HISSE/EMTIA VADELI")):
-        ids = sorted((i for i, c in cat.items() if c in codes and i not in OKX_COMMODITIES),
-                     key=lambda i: vol.get(i, 0), reverse=True)
-        out += [(i, label, i.replace("-USDT-SWAP", "USDT")) for i in ids[:n]]
-    return out
-
-
-def fetch_okx(inst_id: str) -> pd.DataFrame:
-    rows = _okx_get(f"/api/v5/market/candles?instId={inst_id}&bar=1H&limit=300")
-    # en yeni once: [ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm]
-    df = pd.DataFrame([r[:5] for r in rows], columns=["t", "Open", "High", "Low", "Close"]).iloc[::-1]
-    df.index = pd.to_datetime(df["t"].astype("int64"), unit="ms", utc=True)
-    return df[["Open", "High", "Low", "Close"]].astype(float)
+def wait_after_hour(offset_s: int) -> None:
+    """:50'den sonra baslatildiysa sonraki saat basi + offset_s'ye kadar bekler; saat basindan
+    sonra baslatildiysa saat basi + offset_s'ye kadar (gerekirse) bekler."""
+    now = datetime.now(timezone.utc)
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    if now.minute >= 50:
+        hour += timedelta(hours=1)
+    target = hour + timedelta(seconds=offset_s)
+    time.sleep(max(0.0, (target - datetime.now(timezone.utc)).total_seconds()))
 
 
 # ---------------------------------------------------------------- formatting
@@ -279,12 +265,15 @@ def fmt_atr(x: float) -> str:
     return f"{x:.10f}".rstrip("0")
 
 
-def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
-    tr_time = (now + timedelta(hours=3)).strftime("%d.%m %H:%M")
+def format_report(signals: list[dict], errors: list[str], now: datetime, part: str = "all") -> str:
+    tr_time = (now + timedelta(hours=3)).strftime("%d.%m %H:%M") + " TSI"
+    if part != "all":
+        tr_time += {"1": ", BOLUM 1/2: emtia, forex, endeks, oncelikli Bybit",
+                    "2": ", BOLUM 2/2: diger Bybit pariteleri"}[part]
     if not signals:
-        lines = [f"1S YUTAN MUM TARAMASI ({tr_time} TSI): yeni sinyal yok."]
+        lines = [f"1S YUTAN MUM TARAMASI ({tr_time}): yeni sinyal yok."]
     else:
-        lines = [f"1S YUTAN MUM SINYALLERI ({tr_time} TSI) - {len(signals)} sinyal"]
+        lines = [f"1S YUTAN MUM SINYALLERI ({tr_time}) - {len(signals)} sinyal"]
         order = {"KRIPTO": 0, "HISSE/EMTIA": 1, "FOREX": 2, "EMTIA": 3, "ENDEKS": 4}
         signals.sort(key=lambda s: (order.get(s["market"].split(" ")[0], 9),s["trend_aligned"] != "EVET", s["symbol"]))
         cur = None
@@ -309,18 +298,30 @@ def main() -> int:
     ap.add_argument("--window", type=int, default=60, help="raporlanacak mum kapanis penceresi (dk)")
     ap.add_argument("--crypto-top", type=int, default=75, help="hacme gore ilk N kripto USDT perp (Bybit)")
     ap.add_argument("--stock-top", type=int, default=50, help="hacme gore ilk N hisse+emtia USDT perp (Bybit)")
-    ap.add_argument("--source", choices=["bybit", "okx"], default="bybit", help="vadeli veri kaynagi")
+    ap.add_argument("--part", choices=["all", "1", "2"], default="all",
+                    help="1: emtia+forex+endeks+oncelikli 37 Bybit, 2: kalan Bybit pariteleri")
+    ap.add_argument("--wait", type=int, default=None, metavar="SN",
+                    help="saat basi + SN saniyeye kadar bekle (:50'den sonra baslatilirsa sonraki saat)")
     ap.add_argument("--no-crypto", action="store_true")
     ap.add_argument("--no-yahoo", action="store_true")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--now", help="test icin UTC zaman, ornek 2026-12-21T10:05")
     args = ap.parse_args()
 
+    signals, errors = [], []
+    uni = None
+    if not args.no_crypto:
+        try:
+            p1, p2 = bybit_universe(args.crypto_top, args.stock_top)  # bekleme oncesi hazirlik
+            uni = {"1": p1, "2": p2, "all": p1 + p2}[args.part]
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"Bybit (Coinalyze) alinamadi: {str(e)[:120]}")
+    if args.wait is not None and not args.now:
+        wait_after_hour(args.wait)
     now = (datetime.fromisoformat(args.now).replace(tzinfo=timezone.utc) if args.now
            else datetime.now(timezone.utc))
-    signals, errors = [], []
 
-    if not args.no_yahoo:
+    if not args.no_yahoo and args.part != "2":
         names = {t: (m, n) for m, d in YAHOO_UNIVERSE.items() for n, t in d.items()}
         try:
             data = fetch_yahoo(list(names))
@@ -336,30 +337,16 @@ def main() -> int:
             if s:
                 signals.append(s)
 
-    if not args.no_crypto and args.source == "bybit":
+    if uni is not None:
         try:
-            scan_bybit(args.crypto_top, args.stock_top, now, args.window, signals, errors)
+            scan_bybit(uni, now, args.window, signals, errors)
         except Exception as e:  # noqa: BLE001
-            errors.append(f"Bybit (Coinalyze) alinamadi, OKX yedegi kullanildi: {str(e)[:120]}")
-            args.source = "okx"
-
-    if not args.no_crypto and args.source == "okx":
-        try:
-            for inst, label, name in okx_universe(args.crypto_top, args.stock_top):
-                try:
-                    sig = evaluate(name, label, fetch_okx(inst), now, args.window)
-                    if sig:
-                        signals.append(sig)
-                except Exception as e:  # noqa: BLE001
-                    errors.append(f"{name}: {str(e)[:80]}")
-                time.sleep(0.07)
-        except Exception as e:  # noqa: BLE001
-            errors.append(str(e)[:160])
+            errors.append(f"Bybit (Coinalyze) alinamadi: {str(e)[:120]}")
 
     if args.json:
         print(json.dumps({"now_utc": now.isoformat(), "signals": signals, "errors": errors}, ensure_ascii=False, indent=1))
     else:
-        print(format_report(signals, errors, now))
+        print(format_report(signals, errors, now, args.part))
     return 0
 
 
