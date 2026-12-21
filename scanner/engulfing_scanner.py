@@ -130,8 +130,21 @@ def fetch_yahoo(tickers: list[str]) -> dict[str, pd.DataFrame]:
             df = raw[t][["Open", "High", "Low", "Close"]].copy()
         except KeyError:
             continue
+        if df.dropna(how="all").empty:
+            continue
         df.index = pd.to_datetime(df.index, utc=True)
         out[t] = df
+    missing = [t for t in tickers if t not in out]
+    if missing and len(missing) < len(tickers):  # ornegin 'database is locked': tek tek tekrar dene
+        for t in missing:
+            try:
+                df = yf.download(t, period="60d", interval="1h", auto_adjust=False, progress=False,
+                                 threads=False, multi_level_index=False)[["Open", "High", "Low", "Close"]]
+            except Exception:
+                continue
+            if not df.dropna(how="all").empty:
+                df.index = pd.to_datetime(df.index, utc=True)
+                out[t] = df
     return out
 
 
