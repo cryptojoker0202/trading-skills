@@ -490,7 +490,9 @@ def render_png(signals: list[dict], errors: list[str], now: datetime, path: str)
                 cell.get_text().set_fontweight("bold")
                 cell._loc = "left"
                 cell.PAD = 0.04
-    foot = "Sıralama: trend yönlü > yatay > karşı; eşitlikte Mum/ATR büyük olan üstte. Trend: EMA50/200 (1S). Yatırım tavsiyesi değildir."
+    foot = ("Sadece trend yönlü sinyaller; Mum/ATR büyük olan üstte." if rows and aligned == len(rows) else
+            "Sıralama: trend yönlü > yatay > karşı; eşitlikte Mum/ATR büyük olan üstte.")
+    foot += " Trend: EMA50/200 (1S). Yatırım tavsiyesi değildir."
     if errors:
         foot = "Uyarı: " + "; ".join(errors)[:160] + "\n" + foot
     fig.text(0.01, 0.02 / fig_h * 4, foot, fontsize=5, color="#555555", va="bottom")
@@ -512,6 +514,7 @@ def main() -> int:
     ap.add_argument("--no-yahoo", action="store_true")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--plain", action="store_true", help="tablo yerine eski duz metin cikti")
+    ap.add_argument("--trend-only", action="store_true", help="sadece trend yonlu sinyaller")
     ap.add_argument("--png", metavar="DOSYA", help="tabloyu ayrica PNG resim olarak kaydet")
     ap.add_argument("--now", help="test icin UTC zaman, ornek 2026-12-21T10:05")
     args = ap.parse_args()
@@ -550,6 +553,9 @@ def main() -> int:
             scan_mixed(uni, now, args.window, signals, errors)
         except Exception as e:  # noqa: BLE001
             errors.append(f"vadeli tarama hatasi: {str(e)[:120]}")
+
+    if args.trend_only:
+        signals = [x for x in signals if x["trend_aligned"] == "EVET"]
 
     if args.json:
         print(json.dumps({"now_utc": now.isoformat(), "signals": signals, "errors": errors}, ensure_ascii=False, indent=1))
