@@ -49,6 +49,8 @@ YAHOO_UNIVERSE = {
 }
 
 ATR_LEN, EMA_FAST, EMA_SLOW = 14, 50, 200
+# Yahoo forex gercek zamanli; vadeli ve endeksler 10-15 dk gecikmeli. Bu semboller son mumu bir sonraki saatte raporlanir.
+YAHOO_DELAY_MIN = 20
 
 
 # ---------------------------------------------------------------- indicators
@@ -65,19 +67,20 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def evaluate(name: str, market: str, df: pd.DataFrame, now: datetime, window_min: int):
+def evaluate(name: str, market: str, df: pd.DataFrame, now: datetime, window_min: int, delay_min: int = 0):
     """df: index = bar START time (UTC aware), cols Open High Low Close. Returns signal dict or None."""
     df = df.dropna(subset=["Open", "High", "Low", "Close"])
     df = df[(df["High"] > 0) & (df["Low"] > 0)]
     if len(df) < EMA_SLOW + 2:
         return None
     df = add_indicators(df)
-    closed = df[df.index + timedelta(hours=1) <= now]
+    eff_now = now - timedelta(minutes=delay_min)  # gecikmeli veri: mum tamamen gelmeden degerlendirme
+    closed = df[df.index + timedelta(hours=1) <= eff_now]
     if len(closed) < 2:
         return None
     bar, prev = closed.iloc[-1], closed.iloc[-2]
     bar_end = closed.index[-1] + timedelta(hours=1)
-    if bar_end <= now - timedelta(minutes=window_min):
+    if bar_end <= eff_now - timedelta(minutes=window_min):
         return None  # stale (market closed) or already reported in a previous run
     if not (bar["High"] > prev["High"] and bar["Low"] < prev["Low"]):
         return None
@@ -239,7 +242,8 @@ def main() -> int:
             errors.append("veri yok: " + ", ".join(missing))
         for t, df in data.items():
             m, n = names[t]
-            s = evaluate(n, m, df, now, args.window)
+            delay = 0 if t.endswith("=X") else YAHOO_DELAY_MIN
+            s = evaluate(n, m, df, now, args.window, delay)
             if s:
                 signals.append(s)
 
