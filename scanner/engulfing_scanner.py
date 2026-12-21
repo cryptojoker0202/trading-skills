@@ -428,6 +428,66 @@ def format_table(signals: list[dict], errors: list[str], now: datetime) -> str:
     return out
 
 
+def render_png(signals: list[dict], errors: list[str], now: datetime, path: str) -> None:
+    """Tum sinyaller tek tabloda, kucuk yazi, telefona uygun PNG."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    tr_time = (now + timedelta(hours=3)).strftime("%d.%m.%Y %H:%M") + " TSİ"
+    rows = sorted(signals, key=signal_rank)
+    aligned = sum(s["trend_aligned"] == "EVET" for s in rows)
+    mk = {"KRIPTO": "Kripto", "HISSE/EMTIA VADELI": "Hisse", "FOREX": "Forex", "EMTIA": "Emtia",
+          "ENDEKS": "Endeks"}
+    head = ["#", "Sembol", "Yön", "Trend", "Mum/ATR", "ATR14", "Kapanış", "Saat", "Pazar", "Kaynak"]
+    data, colors = [], []
+    for i, s in enumerate(rows, 1):
+        sym = s["symbol"].replace("USDT", "") if s["market"] in ("KRIPTO", "HISSE/EMTIA VADELI") else s["symbol"]
+        bar_tr = (datetime.strptime(s["bar_close_utc"], "%Y-%m-%d %H:%M") + timedelta(hours=3)).strftime("%H:%M")
+        src = s.get("src") or ("Yahoo" if s["market"] in ("FOREX", "ENDEKS") else "")
+        ty = {"EVET": "Evet", "YATAY": "Yatay"}.get(s["trend_aligned"], "Karşı")
+        data.append([str(i), sym, "BOĞA" if s["side"] == "BOGA" else "AYI", ty, f"{s['range_atr']:.2f}",
+                     fmt_atr(s["atr14"]), fmt_price(s["close"]), bar_tr, mk.get(s["market"], s["market"]), src])
+        bg = "#f7f7f7" if i % 2 else "#ffffff"
+        c = [bg] * len(head)
+        c[2] = "#d9f2dd" if s["side"] == "BOGA" else "#f8d7da"
+        c[3] = {"Evet": "#d9f2dd", "Yatay": "#eeeeee"}.get(ty, "#f8d7da")
+        colors.append(c)
+    n = max(len(data), 1)
+    fig_h = 0.62 + 0.21 * (n + 1) + (0.25 if errors else 0)
+    fig, ax = plt.subplots(figsize=(7.2, fig_h), dpi=200)
+    ax.axis("off")
+    title = (f"1S Yutan Mum Sinyalleri · {tr_time} · {len(rows)} sinyal, {aligned} trend yönlü"
+             if rows else f"1S Yutan Mum Taraması · {tr_time} · yeni sinyal yok")
+    fig.text(0.01, 1 - 0.18 / fig_h, title, fontsize=8, fontweight="bold", va="top")
+    if data:
+        tb = ax.table(cellText=data, colLabels=head, cellColours=colors, loc="upper center", cellLoc="center",
+                      colLoc="center", bbox=[0, 0, 1, 1])
+        tb.auto_set_font_size(False)
+        tb.set_fontsize(6.5)
+        widths = [0.04, 0.17, 0.07, 0.07, 0.09, 0.12, 0.13, 0.07, 0.08, 0.08]
+        for (r, c), cell in tb.get_celld().items():
+            cell.set_width(widths[c])
+            cell.set_edgecolor("#dddddd")
+            cell.set_linewidth(0.4)
+            if r == 0:
+                cell.set_facecolor("#263238")
+                cell.get_text().set_color("white")
+                cell.get_text().set_fontweight("bold")
+            elif c == 1:
+                cell.get_text().set_fontweight("bold")
+                cell._loc = "left"
+                cell.PAD = 0.04
+    foot = "Sıralama: trend yönlü > yatay > karşı; eşitlikte Mum/ATR büyük olan üstte. Trend: EMA50/200 (1S). Yatırım tavsiyesi değildir."
+    if errors:
+        foot = "Uyarı: " + "; ".join(errors)[:160] + "\n" + foot
+    fig.text(0.01, 0.02 / fig_h * 4, foot, fontsize=5, color="#555555", va="bottom")
+    top = 1 - 0.32 / fig_h
+    bottom = (0.30 + (0.25 if errors else 0)) / fig_h
+    ax.set_position([0.01, bottom, 0.98, top - bottom])
+    fig.savefig(path, dpi=200, facecolor="white")
+    plt.close(fig)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--window", type=int, default=60, help="raporlanacak mum kapanis penceresi (dk)")
@@ -439,6 +499,7 @@ def main() -> int:
     ap.add_argument("--no-yahoo", action="store_true")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--plain", action="store_true", help="tablo yerine eski duz metin cikti")
+    ap.add_argument("--png", metavar="DOSYA", help="tabloyu ayrica PNG resim olarak kaydet")
     ap.add_argument("--now", help="test icin UTC zaman, ornek 2026-12-21T10:05")
     args = ap.parse_args()
 
@@ -481,6 +542,12 @@ def main() -> int:
         print(json.dumps({"now_utc": now.isoformat(), "signals": signals, "errors": errors}, ensure_ascii=False, indent=1))
     else:
         print(format_report(signals, errors, now) if args.plain else format_table(signals, errors, now))
+        if args.png:
+            try:
+                render_png(signals, errors, now, args.png)
+                print(f"\nPNG: {args.png}")
+            except Exception as e:  # resim olmasa da metin rapor gitsin
+                print(f"\nPNG olusturulamadi: {e}")
     return 0
 
 
