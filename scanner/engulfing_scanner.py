@@ -150,14 +150,15 @@ def _okx_get(path: str) -> list:
 
 
 def okx_universe(n_crypto: int, n_stock: int) -> list[tuple[str, str]]:
-    """(instId, pazar) listesi: hacme gore ilk n kripto (kategori 1) ve ilk n hisse (kategori 3) USDT perp."""
+    """(instId, pazar) listesi: hacme gore ilk n kripto ve ilk n hisse+emtia USDT perp."""
     cat = {x["instId"]: x.get("instCategory") for x in _okx_get("/api/v5/public/instruments?instType=SWAP")
            if x["instId"].endswith("-USDT-SWAP") and x.get("state") == "live"}
     vol = {r["instId"]: float(r.get("volCcy24h") or 0) * float(r.get("last") or 0)
            for r in _okx_get("/api/v5/market/tickers?instType=SWAP")}
     out = []
-    for code, n, label in (("1", n_crypto, "KRIPTO"), ("3", n_stock, "HISSE VADELI")):
-        ids = sorted((i for i, c in cat.items() if c == code), key=lambda i: vol.get(i, 0), reverse=True)
+    # OKX instCategory: 1 kripto, 3 hisse, 4 emtia
+    for codes, n, label in ((("1",), n_crypto, "KRIPTO"), (("3", "4"), n_stock, "HISSE/EMTIA VADELI")):
+        ids = sorted((i for i, c in cat.items() if c in codes), key=lambda i: vol.get(i, 0), reverse=True)
         out += [(i, label) for i in ids[:n]]
     return out
 
@@ -193,7 +194,7 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
         lines = [f"1S YUTAN MUM TARAMASI ({tr_time} TSI): yeni sinyal yok."]
     else:
         lines = [f"1S YUTAN MUM SINYALLERI ({tr_time} TSI) - {len(signals)} sinyal"]
-        order = {"KRIPTO": 0, "HISSE": 1, "FOREX": 2, "EMTIA": 3, "ENDEKS": 4}
+        order = {"KRIPTO": 0, "HISSE/EMTIA": 1, "FOREX": 2, "EMTIA": 3, "ENDEKS": 4}
         signals.sort(key=lambda s: (order.get(s["market"].split(" ")[0], 9),s["trend_aligned"] != "EVET", s["symbol"]))
         cur = None
         for s in signals:
@@ -215,8 +216,8 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--window", type=int, default=60, help="raporlanacak mum kapanis penceresi (dk)")
-    ap.add_argument("--crypto-top", type=int, default=100, help="hacme gore ilk N kripto USDT perp (OKX)")
-    ap.add_argument("--stock-top", type=int, default=100, help="hacme gore ilk N hisse USDT perp (OKX)")
+    ap.add_argument("--crypto-top", type=int, default=50, help="hacme gore ilk N kripto USDT perp (OKX)")
+    ap.add_argument("--stock-top", type=int, default=50, help="hacme gore ilk N hisse+emtia USDT perp (OKX)")
     ap.add_argument("--no-crypto", action="store_true")
     ap.add_argument("--no-yahoo", action="store_true")
     ap.add_argument("--json", action="store_true")
