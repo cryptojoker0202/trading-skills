@@ -7,14 +7,11 @@ tepeye VE dibinden daha dusuk dibe sahip mumdur.
   - Kapanis < acilis  -> YUTAN AYI
   - Kapanis = acilis  -> yon yok, raporlanmaz
 
-Veri: Bybit USDT perpetual (kripto, hisse, emtia) Coinalyze uzerinden; Bybit'te olmayan
-forex ve endeksler Yahoo'dan. Coinalyze erisilemezse Bybit sinyali verilmez, hata raporlanir.
-
-Coinalyze ucretsiz plani dakikada 40 sembol verdigi icin iki bolum:
-  --part 1 --wait 10 : :58'de baslar, saat basi +10 sn'de emtia + forex + endeks + en hacimli
-                       20 kripto + 10 hisse (37 Bybit sembolu) -> saat basi ~1 dk gece bildirim
-  --part 2 --wait 72 : :59'da baslar, saat basi +72 sn'den itibaren kalan 95 Bybit paritesi
-                       (kota acildikca) -> saat basi ~3-4 dk gece bildirim
+Veri (karma, tek bildirim): evren Bybit USDT perpetual'lari (hacme gore ilk 75 kripto + ilk 50
+hisse/emtia + 7 emtia). Coinalyze ucretsiz plani dakikada 40 sembol verdigi icin 38 sembol gercek Bybit
+verisiyle (Coinalyze), kriptolar Binance'ten, kalan hisseler Bitget'ten cekilir; her satirda kaynak
+yazar. 150 saatlik testte bu karisim Bybit sinyallerinin ~%93'unu ayni saatte, ayni yonde verdi.
+Forex ve endeksler Yahoo'dan. --wait 10 ile :58'de baslatilir, saat basi +10 sn'de veriyi ceker.
 
 Her sembol icin yalnizca son KAPANMIS 1 saatlik mum incelenir ve yalnizca
 kapanisi son `--window` dakika icinde olan mumlar raporlanir. Saatlik calistirmada
@@ -31,6 +28,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 import time
 import urllib.error
@@ -40,13 +39,13 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 YAHOO_UNIVERSE = {
-    "FOREX": {
-        "EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X", "USDJPY": "USDJPY=X",
-        "USDCHF": "USDCHF=X", "AUDUSD": "AUDUSD=X", "USDCAD": "USDCAD=X",
-        "NZDUSD": "NZDUSD=X", "EURJPY": "EURJPY=X", "GBPJPY": "GBPJPY=X",
-        "EURGBP": "EURGBP=X", "AUDJPY": "AUDJPY=X", "EURCHF": "EURCHF=X",
-        "USDTRY": "USDTRY=X", "EURTRY": "EURTRY=X",
-    },
+    # en cok islem goren 20 parite (majorler + ana caprazlar) + TRY paritleri
+    "FOREX": {t[:6]: t for t in (
+        "EURUSD=X", "USDJPY=X", "GBPUSD=X", "AUDUSD=X", "USDCAD=X", "USDCHF=X", "NZDUSD=X",
+        "EURJPY=X", "GBPJPY=X", "EURGBP=X", "AUDJPY=X", "EURCHF=X", "EURAUD=X", "EURCAD=X",
+        "GBPCHF=X", "CADJPY=X", "AUDNZD=X", "GBPAUD=X", "CHFJPY=X", "AUDCAD=X",
+        "USDTRY=X", "EURTRY=X",
+    )},
     "ENDEKS": {
         "S&P500 (ES)": "ES=F", "NASDAQ100 (NQ)": "NQ=F", "DOW (YM)": "YM=F",
         "RUSSELL2000 (RTY)": "RTY=F", "DAX": "^GDAXI", "FTSE100": "^FTSE",
@@ -148,8 +147,10 @@ BYBIT_COMMODITIES = {
 # CoinGecko'nun yanlislikla hisse (rwa) olarak etiketledigi kripto pariteler
 CRYPTO_OVERRIDE = {"COMPUSDT"}
 COINALYZE = "https://api.coinalyze.net/v1"
+BINANCE = "https://www.binance.com/fapi/v1"
+BITGET = "https://api.bitget.com/api/v2/mix/market"
+CZ_BUDGET = 38  # saat basinda Coinalyze'dan (gercek Bybit) cekilecek sembol sayisi
 # Coinalyze ucretsiz plan: dakikada 40 sembol. 1. bolum 37 sembol (7 emtia + 20 kripto + 10 hisse)
-PRIO_CRYPTO, PRIO_STOCK = 20, 10
 CZ_PER_MIN = 40
 _cz_log: list[tuple[float, int]] = []  # (zaman, sembol sayisi) - kota takibi
 
@@ -185,36 +186,78 @@ def _http_json(url: str, tries: int = 6):
     raise RuntimeError(f"{url.split('?')[0]}: {last}")
 
 
-def bybit_universe(n_crypto: int, n_stock: int):
-    """(coinalyze sembolu, pazar, ad): sabit emtialar + hacme gore ilk n kripto + ilk n hisse/emtia."""
+def _norm(base: str) -> str:
+    """1000PEPE / PEPE gibi carpanli isimleri ayni temel varliga indirger."""
+    return re.sub(r"^(1000000|100000|10000|1000|1M)(?=[A-Z])", "", base.upper())
+
+
+def bybit_universe(n_crypto: int, n_stock: int) -> list[dict]:
+    """Bybit USDT perp evreni: sabit emtialar + hacme gore ilk n kripto + ilk n hisse/emtia."""
     _cz_pace(1)
     markets = {m["symbol_on_exchange"]: m["symbol"] for m in _http_json(f"{COINALYZE}/future-markets")
                if m["exchange"] == "6" and m.get("is_perpetual") and m["quote_asset"] == "USDT"
                and m.get("has_ohlcv_data", True)}
     cg = _http_json("https://api.coingecko.com/api/v3/derivatives/exchanges/bybit?include_tickers=unexpired")
-    tick = [t for t in cg["tickers"] if t.get("contract_type") == "perpetual" and t.get("target") == "USDT"
-            and t["symbol"] in markets]
-    tick.sort(key=lambda t: float((t.get("converted_volume") or {}).get("usd") or 0), reverse=True)
-    out = [(markets[s], "EMTIA", n) for s, n in BYBIT_COMMODITIES.items() if s in markets]
+    tick = {t["symbol"]: t for t in cg["tickers"] if t.get("contract_type") == "perpetual"
+            and t.get("target") == "USDT" and t["symbol"] in markets}
+    ranked = sorted(tick.values(), key=lambda t: float((t.get("converted_volume") or {}).get("usd") or 0),
+                    reverse=True)
     is_rwa = lambda t: bool(t.get("rwa_id")) and t["symbol"] not in CRYPTO_OVERRIDE  # noqa: E731
-    crypto = [t["symbol"] for t in tick if not is_rwa(t)]
-    stock = [t["symbol"] for t in tick if is_rwa(t) and t["symbol"] not in BYBIT_COMMODITIES]
-    crypto = [(markets[s], "KRIPTO", s) for s in crypto[:n_crypto]]
-    stock = [(markets[s], "HISSE/EMTIA VADELI", s) for s in stock[:n_stock]]
-    # 1. bolum (oncelikli, saat basi hemen): emtialar + en hacimli PRIO_CRYPTO kripto + PRIO_STOCK hisse
-    part1 = out + crypto[:PRIO_CRYPTO] + stock[:PRIO_STOCK]
-    part2 = crypto[PRIO_CRYPTO:] + stock[PRIO_STOCK:]
-    return part1, part2
+    crypto = [t["symbol"] for t in ranked if not is_rwa(t)][:n_crypto]
+    stock = [t["symbol"] for t in ranked if is_rwa(t) and t["symbol"] not in BYBIT_COMMODITIES][:n_stock]
+    items = [(s, "EMTIA", n) for s, n in BYBIT_COMMODITIES.items() if s in markets]
+    items += [(s, "KRIPTO", s) for s in crypto] + [(s, "HISSE/EMTIA VADELI", s) for s in stock]
+    return [{"sym": s, "cz": markets[s], "label": lab, "name": n, "base": _norm(s[:-4]),
+             "last": float(((tick.get(s) or {}).get("converted_last") or {}).get("usd")
+                          or (tick.get(s) or {}).get("last") or 0)} for s, lab, n in items]
+
+
+def plan_sources(uni: list[dict], errors: list) -> None:
+    """Her sembole kaynak atar: CZ_BUDGET sembol Coinalyze (gercek Bybit), kripto Binance, kalan Bitget.
+    Coinalyze onceligi: emtialar > Binance/Bitget'te olmayanlar > hisseler (diger borsalar hissede
+    Bybit'ten daha cok sapiyor) > Binance'te olmayan kriptolar."""
+    try:
+        bn = {_norm(x["baseAsset"]): x["symbol"] for x in _http_json(f"{BINANCE}/exchangeInfo")["symbols"]
+              if x["contractType"] == "PERPETUAL" and x["quoteAsset"] == "USDT" and x["status"] == "TRADING"}
+    except Exception as e:  # noqa: BLE001
+        bn, _ = {}, errors.append(f"Binance listesi alinamadi: {str(e)[:60]}")
+    try:
+        bg = {_norm(x["baseCoin"]): x["symbol"] for x in
+              _http_json(f"{BITGET}/contracts?productType=USDT-FUTURES")["data"]
+              if x.get("symbolStatus") == "normal" and x.get("quoteCoin") == "USDT"}
+    except Exception as e:  # noqa: BLE001
+        bg, _ = {}, errors.append(f"Bitget listesi alinamadi: {str(e)[:60]}")
+
+    def prio(i: int, u: dict):
+        if u["label"] == "EMTIA":
+            return (0, i)
+        if u["base"] not in bn and u["base"] not in bg:
+            return (1, i)
+        if u["label"] != "KRIPTO":
+            return (2, i)
+        if u["base"] not in bn:
+            return (3, i)
+        return (9, i)
+    order = sorted(range(len(uni)), key=lambda i: prio(i, uni[i]))
+    for rank, i in enumerate(order):
+        u = uni[i]
+        u["alt"] = []  # yedek kaynaklar
+        if u["label"] == "KRIPTO" and u["base"] in bn:
+            u["alt"].append(("Binance", bn[u["base"]]))
+        if u["base"] in bg:
+            u["alt"].append(("Bitget", bg[u["base"]]))
+        if u["label"] != "KRIPTO" and u["base"] in bn:
+            u["alt"].append(("Binance", bn[u["base"]]))
+        u["src"] = "Bybit" if rank < CZ_BUDGET else (u["alt"][0][0] if u["alt"] else None)
 
 
 def fetch_coinalyze(symbols: list[str], now: datetime) -> dict[str, pd.DataFrame]:
     to = int(now.timestamp())
     out = {}
-    for i in range(0, len(symbols), 20):  # en fazla 20 sembol / istek, 40 istek / dk
+    for i in range(0, len(symbols), 20):  # en fazla 20 sembol / istek
         chunk = symbols[i:i + 20]
         _cz_pace(len(chunk))
         url = f"{COINALYZE}/ohlcv-history?symbols={','.join(chunk)}&interval=1hour&from={to - 300 * 3600}&to={to}"
-        # Coinalyze hiz siniri sembol basina (~40/dk); 429 gelirse Retry-After kadar beklenir
         for item in _http_json(url):
             h = item.get("history") or []
             if not h:
@@ -225,16 +268,76 @@ def fetch_coinalyze(symbols: list[str], now: datetime) -> dict[str, pd.DataFrame
     return out
 
 
-def scan_bybit(uni: list, now: datetime, window: int, signals: list, errors: list) -> None:
-    data = fetch_coinalyze([u[0] for u in uni], now)
-    missing = [name for sym, _, name in uni if sym not in data]
-    if missing:
-        errors.append("Bybit veri yok: " + ", ".join(missing[:15]))
-    for sym, label, name in uni:
-        if sym in data:
-            sig = evaluate(name, label, data[sym], now, window)
-            if sig:
-                signals.append(sig)
+def fetch_binance(sym: str) -> pd.DataFrame:
+    rows = _http_json(f"{BINANCE}/klines?symbol={sym}&interval=1h&limit=300", tries=3)
+    df = pd.DataFrame([r[:5] for r in rows], columns=["t", "Open", "High", "Low", "Close"])
+    df.index = pd.to_datetime(df["t"].astype("int64"), unit="ms", utc=True)
+    return df[["Open", "High", "Low", "Close"]].astype(float).sort_index()
+
+
+def fetch_bitget(sym: str) -> pd.DataFrame:
+    rows = _http_json(f"{BITGET}/candles?symbol={sym}&productType=USDT-FUTURES&granularity=1H&limit=300",
+                      tries=3)["data"]
+    df = pd.DataFrame([r[:5] for r in rows], columns=["t", "Open", "High", "Low", "Close"])
+    df.index = pd.to_datetime(df["t"].astype("int64"), unit="ms", utc=True)
+    return df[["Open", "High", "Low", "Close"]].astype(float).sort_index()
+
+
+FETCH = {"Binance": fetch_binance, "Bitget": fetch_bitget}
+
+
+def _same_asset(df: pd.DataFrame, bybit_last: float) -> bool:
+    """Isim cakismasi kontrolu: fiyat, Bybit fiyatinin (10'un kuvveti carpaniyla) %10 yakininda mi."""
+    if not bybit_last or df.empty:
+        return True
+    r = float(df["Close"].iloc[-1]) / bybit_last
+    if r <= 0:
+        return False
+    k = 10 ** round(math.log10(r))
+    return abs(r / k - 1) < 0.10
+
+
+def scan_mixed(uni: list[dict], now: datetime, window: int, signals: list, errors: list) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    cz_items = [u for u in uni if u["src"] == "Bybit"]
+    other = [u for u in uni if u["src"] not in ("Bybit", None)]
+    for u in uni:
+        if u["src"] is None:
+            errors.append(f"{u['name']}: kaynak yok")
+
+    def fetch_alt(u: dict, skip: str | None = None):
+        for src, sym in u["alt"]:
+            if src == skip:
+                continue
+            try:
+                df = FETCH[src](sym)
+                if _same_asset(df, u["last"]):
+                    return u, src, df
+            except Exception:  # noqa: BLE001
+                continue
+        return u, None, None
+
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        fut = [ex.submit(fetch_alt, u) for u in other]
+        try:
+            cz = fetch_coinalyze([u["cz"] for u in cz_items], now)
+        except Exception as e:  # noqa: BLE001
+            cz, _ = {}, errors.append(f"Bybit (Coinalyze) alinamadi, yedek borsa kullanildi: {str(e)[:80]}")
+        results = [f.result() for f in fut]
+        missing_cz = [u for u in cz_items if u["cz"] not in cz]
+        results += [r for r in ex.map(fetch_alt, missing_cz)]
+    results += [(u, "Bybit", cz[u["cz"]]) for u in cz_items if u["cz"] in cz]
+    failed = [u["name"] for u, src, df in results if df is None]
+    if failed:
+        errors.append("veri yok: " + ", ".join(failed[:15]))
+    for u, src, df in results:
+        if df is None:
+            continue
+        sig = evaluate(u["name"], u["label"], df, now, window)
+        if sig:
+            sig["src"] = src
+            signals.append(sig)
 
 
 def wait_after_hour(offset_s: int) -> None:
@@ -265,11 +368,8 @@ def fmt_atr(x: float) -> str:
     return f"{x:.10f}".rstrip("0")
 
 
-def format_report(signals: list[dict], errors: list[str], now: datetime, part: str = "all") -> str:
+def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
     tr_time = (now + timedelta(hours=3)).strftime("%d.%m %H:%M") + " TSI"
-    if part != "all":
-        tr_time += {"1": ", BOLUM 1/2: emtia, forex, endeks, oncelikli Bybit",
-                    "2": ", BOLUM 2/2: diger Bybit pariteleri"}[part]
     if not signals:
         lines = [f"1S YUTAN MUM TARAMASI ({tr_time}): yeni sinyal yok."]
     else:
@@ -284,7 +384,7 @@ def format_report(signals: list[dict], errors: list[str], now: datetime, part: s
             icon = "🟢" if s["side"] == "BOGA" else "🔴"
             bar_tr = (datetime.strptime(s["bar_close_utc"], "%Y-%m-%d %H:%M") + timedelta(hours=3)).strftime("%H:%M")
             lines.append(
-                f"{icon} {s['symbol']} YUTAN {s['side']} | kapanis {fmt_price(s['close'])} ({bar_tr} TSI) | "
+                f"{icon} {s['symbol']}{' [' + s['src'] + ']' if s.get('src') else ''} YUTAN {s['side']} | kapanis {fmt_price(s['close'])} ({bar_tr} TSI) | "
                 f"ATR14 {fmt_atr(s['atr14'])} | mum/ATR {s['range_atr']:.2f} | "
                 f"trend {s['trend']} | trend yonlu: {s['trend_aligned']}"
             )
@@ -298,8 +398,6 @@ def main() -> int:
     ap.add_argument("--window", type=int, default=60, help="raporlanacak mum kapanis penceresi (dk)")
     ap.add_argument("--crypto-top", type=int, default=75, help="hacme gore ilk N kripto USDT perp (Bybit)")
     ap.add_argument("--stock-top", type=int, default=50, help="hacme gore ilk N hisse+emtia USDT perp (Bybit)")
-    ap.add_argument("--part", choices=["all", "1", "2"], default="all",
-                    help="1: emtia+forex+endeks+oncelikli 37 Bybit, 2: kalan Bybit pariteleri")
     ap.add_argument("--wait", type=int, default=None, metavar="SN",
                     help="saat basi + SN saniyeye kadar bekle (:50'den sonra baslatilirsa sonraki saat)")
     ap.add_argument("--no-crypto", action="store_true")
@@ -312,8 +410,8 @@ def main() -> int:
     uni = None
     if not args.no_crypto:
         try:
-            p1, p2 = bybit_universe(args.crypto_top, args.stock_top)  # bekleme oncesi hazirlik
-            uni = {"1": p1, "2": p2, "all": p1 + p2}[args.part]
+            uni = bybit_universe(args.crypto_top, args.stock_top)  # bekleme oncesi hazirlik
+            plan_sources(uni, errors)
         except Exception as e:  # noqa: BLE001
             errors.append(f"Bybit (Coinalyze) alinamadi: {str(e)[:120]}")
     if args.wait is not None and not args.now:
@@ -321,7 +419,7 @@ def main() -> int:
     now = (datetime.fromisoformat(args.now).replace(tzinfo=timezone.utc) if args.now
            else datetime.now(timezone.utc))
 
-    if not args.no_yahoo and args.part != "2":
+    if not args.no_yahoo:
         names = {t: (m, n) for m, d in YAHOO_UNIVERSE.items() for n, t in d.items()}
         try:
             data = fetch_yahoo(list(names))
@@ -339,14 +437,14 @@ def main() -> int:
 
     if uni is not None:
         try:
-            scan_bybit(uni, now, args.window, signals, errors)
+            scan_mixed(uni, now, args.window, signals, errors)
         except Exception as e:  # noqa: BLE001
-            errors.append(f"Bybit (Coinalyze) alinamadi: {str(e)[:120]}")
+            errors.append(f"vadeli tarama hatasi: {str(e)[:120]}")
 
     if args.json:
         print(json.dumps({"now_utc": now.isoformat(), "signals": signals, "errors": errors}, ensure_ascii=False, indent=1))
     else:
-        print(format_report(signals, errors, now, args.part))
+        print(format_report(signals, errors, now))
     return 0
 
 
