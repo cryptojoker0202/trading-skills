@@ -161,6 +161,48 @@ def fetch_bybit(symbol: str) -> pd.DataFrame:
     return df[["Open", "High", "Low", "Close"]].astype(float)
 
 
+# ---------------------------------------------------------------- data: OKX (Bybit erisilemezse)
+OKX_HOSTS = ["https://www.okx.com", "https://aws.okx.com"]
+
+
+def _okx_get(path: str) -> list:
+    last = None
+    for host in OKX_HOSTS:
+        try:
+            req = urllib.request.Request(host + path, headers={"User-Agent": "engulfing-scanner/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read().decode())
+            if data.get("code") == "0":
+                return data["data"]
+            last = RuntimeError(str(data)[:200])
+        except Exception as e:  # noqa: BLE001
+            last = e
+    raise RuntimeError(f"OKX erisilemedi: {last}")
+
+
+def okx_top_symbols(n: int) -> list[str]:
+    rows = [r for r in _okx_get("/api/v5/market/tickers?instType=SWAP") if r["instId"].endswith("-USDT-SWAP")]
+    rows.sort(key=lambda r: float(r.get("volCcy24h") or 0) * float(r.get("last") or 0), reverse=True)
+    return [r["instId"] for r in rows[:n]]
+
+
+def fetch_okx(inst_id: str) -> pd.DataFrame:
+    rows = _okx_get(f"/api/v5/market/candles?instId={inst_id}&bar=1H&limit=300")
+    # newest first: [ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm]
+    df = pd.DataFrame([r[:5] for r in rows], columns=["t", "Open", "High", "Low", "Close"]).iloc[::-1]
+    df.index = pd.to_datetime(df["t"].astype("int64"), unit="ms", utc=True)
+    return df[["Open", "High", "Low", "Close"]].astype(float)
+
+
+def crypto_source(n: int):
+    """Bybit'i dener; erisilemezse OKX. (kaynak_adi, semboller, fetch_fn, gosterim_adi_fn) dondurur."""
+    try:
+        return "Bybit", bybit_top_symbols(n), fetch_bybit, lambda s: s
+    except Exception:  # noqa: BLE001
+        syms = okx_top_symbols(n)
+        return "OKX", syms, fetch_okx, lambda s: s.replace("-USDT-SWAP", "USDT")
+
+
 # ---------------------------------------------------------------- formatting
 def fmt_price(x: float) -> str:
     if x >= 1000:
@@ -170,6 +212,10 @@ def fmt_price(x: float) -> str:
     return f"{x:.6g}"
 
 
+def fmt_atr(x: float) -> str:
+    return f"{x:,.2f}" if x >= 100 else f"{x:.4g}"
+
+
 def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
     tr_time = (now + timedelta(hours=3)).strftime("%d.%m %H:%M")
     if not signals:
@@ -177,7 +223,7 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
     else:
         lines = [f"1S YUTAN MUM SINYALLERI ({tr_time} TSI) - {len(signals)} sinyal"]
         order = {"KRIPTO": 0, "FOREX": 1, "EMTIA": 2, "ENDEKS": 3}
-        signals.sort(key=lambda s: (order.get(s["market"], 9), s["trend_aligned"] != "EVET", s["symbol"]))
+        signals.sort(key=lambda s: (order.get(s["market"].split(" ")[0], 9),s["trend_aligned"] != "EVET", s["symbol"]))
         cur = None
         for s in signals:
             if s["market"] != cur:
@@ -187,7 +233,7 @@ def format_report(signals: list[dict], errors: list[str], now: datetime) -> str:
             bar_tr = (datetime.strptime(s["bar_close_utc"], "%Y-%m-%d %H:%M") + timedelta(hours=3)).strftime("%H:%M")
             lines.append(
                 f"{icon} {s['symbol']} YUTAN {s['side']} | kapanis {fmt_price(s['close'])} ({bar_tr} TSI) | "
-                f"ATR14 {fmt_price(s['atr14'])} | mum/ATR {s['range_atr']:.2f} | "
+                f"ATR14 {fmt_atr(s['atr14'])} | mum/ATR {s['range_atr']:.2f} | "
                 f"trend {s['trend']} | trend yonlu: {s['trend_aligned']}"
             )
     if errors:
@@ -226,15 +272,15 @@ def main() -> int:
 
     if not args.no_crypto:
         try:
-            syms = bybit_top_symbols(args.bybit_top)
+            src, syms, fetch, disp = crypto_source(args.bybit_top)
             for sym in syms:
                 try:
-                    s = evaluate(sym, "KRIPTO", fetch_bybit(sym), now, args.window)
+                    s = evaluate(disp(sym), f"KRIPTO ({src})", fetch(sym), now, args.window)
                     if s:
                         signals.append(s)
                 except Exception as e:  # noqa: BLE001
-                    errors.append(f"{sym}: {e}")
-                time.sleep(0.05)
+                    errors.append(f"{disp(sym)}: {str(e)[:80]}")
+                time.sleep(0.12)
         except Exception as e:  # noqa: BLE001
             errors.append(str(e)[:160])
 
