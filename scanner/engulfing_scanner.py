@@ -103,7 +103,7 @@ def evaluate(name: str, market: str, df: pd.DataFrame, now: datetime, window_min
         trend = "YATAY"
     aligned = (side == "BOGA" and trend == "YUKARI") or (side == "AYI" and trend == "ASAGI")
     rng = bar["High"] - bar["Low"]
-    tail = closed.iloc[-20:]
+    tail = closed.iloc[-10:]
     ohlc = [[(t + timedelta(hours=3)).strftime("%H:%M"), float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"])]
             for t, r in tail.iterrows()]
     return {
@@ -519,7 +519,7 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
     ncols = 2
     nrows = (n + ncols - 1) // ncols
     fig, axes = plt.subplots(nrows, ncols, figsize=(7.2, 1.9 * nrows + 0.5), dpi=200, squeeze=False)
-    fig.suptitle(f"Son 20 mum · Trend yönlü yutan mumlar · {tr_time}", fontsize=8, fontweight="bold")
+    fig.suptitle(f"Son 10 mum · Trend yönlü yutan mumlar · {tr_time}", fontsize=8, fontweight="bold")
     for ax in axes.flat:
         ax.axis("off")
     for k, s in enumerate(rows):
@@ -568,7 +568,7 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--plain", action="store_true", help="tablo yerine eski duz metin cikti")
     ap.add_argument("--trend-only", action="store_true", help="sadece trend yonlu sinyaller")
-    ap.add_argument("--charts", metavar="DOSYA", help="sinyallerin son 20 mum grafigini PNG olarak kaydet")
+    ap.add_argument("--charts", metavar="DOSYA", help="sinyallerin son 10 mum grafigini PNG olarak kaydet")
     ap.add_argument("--png", metavar="DOSYA", help="tabloyu ayrica PNG resim olarak kaydet")
     ap.add_argument("--now", help="test icin UTC zaman, ornek 2026-12-21T10:05")
     args = ap.parse_args()
