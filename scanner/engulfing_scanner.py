@@ -103,7 +103,7 @@ def evaluate(name: str, market: str, df: pd.DataFrame, now: datetime, window_min
         trend = "YATAY"
     aligned = (side == "BOGA" and trend == "YUKARI") or (side == "AYI" and trend == "ASAGI")
     rng = bar["High"] - bar["Low"]
-    tail = closed.iloc[-10:]
+    tail = closed.iloc[-50:]
     ohlc = [[(t + timedelta(hours=3)).strftime("%H:%M"), float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"])]
             for t, r in tail.iterrows()]
     return {
@@ -507,28 +507,22 @@ def render_png(signals: list[dict], errors: list[str], now: datetime, path: str)
     plt.close(fig)
 
 
-def render_charts(signals: list[dict], errors: list[str], now: datetime, path: str) -> None:
-    """Her sinyal icin son 20 mumun grafigi (sinyal mumu vurgulu), 2 sutun izgara PNG."""
+def render_charts(signals: list[dict], errors: list[str], now: datetime, path: str) -> list[str]:
+    """Her sinyal icin son 50 mumun buyuk grafigi; sinyal basina ayri PNG. Dosya yollarini doner."""
+    import os
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
     rows = sorted(signals, key=signal_rank)
-    tr_time = (now + timedelta(hours=3)).strftime("%d.%m.%Y %H:%M") + " TSİ"
-    n = max(len(rows), 1)
-    ncols = 2
-    nrows = (n + ncols - 1) // ncols
-    fig, axes = plt.subplots(nrows, ncols, figsize=(7.2, 1.9 * nrows + 0.5), dpi=200, squeeze=False)
-    fig.suptitle(f"Son 10 mum · Trend yönlü yutan mumlar · {tr_time}", fontsize=8, fontweight="bold")
-    for ax in axes.flat:
-        ax.axis("off")
-    for k, s in enumerate(rows):
-        ax = axes.flat[k]
-        ax.axis("on")
+    root, ext = os.path.splitext(path)
+    out = []
+    for k, s in enumerate(rows, 1):
         bars = s["ohlc"]
+        fig, ax = plt.subplots(figsize=(9, 4.8), dpi=200)
         for i, (t, o, h, l, c) in enumerate(bars):
             col = "#2e7d32" if c >= o else "#c62828"
-            ax.vlines(i, l, h, color=col, linewidth=0.7)
+            ax.vlines(i, l, h, color=col, linewidth=0.8)
             ax.add_patch(Rectangle((i - 0.35, min(o, c)), 0.7, max(abs(c - o), 1e-12), color=col))
         last = len(bars) - 1
         lo = min(b[3] for b in bars)
@@ -537,23 +531,34 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
         ax.set_ylim(lo - pad, hi + pad)
         ax.set_xlim(-1, len(bars))
         ax.axvspan(last - 0.5, last + 0.5, color="#fff3c4", zorder=0)
-        ax.set_xticks([0, len(bars) // 2, last])
-        ax.set_xticklabels([bars[0][0], bars[len(bars) // 2][0], bars[last][0]], fontsize=4.5)
-        ax.tick_params(axis="y", labelsize=4.5, length=0)
-        ax.tick_params(axis="x", length=0)
+        ticks = [0, len(bars) // 4, len(bars) // 2, 3 * len(bars) // 4, last]
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([bars[i][0] for i in ticks], fontsize=8)
+        ax.tick_params(axis="y", labelsize=8)
+        ax.grid(axis="y", color="#eeeeee", linewidth=0.6)
         for sp in ax.spines.values():
-            sp.set_linewidth(0.4)
+            sp.set_linewidth(0.5)
             sp.set_color("#cccccc")
         sym = s["symbol"].replace("USDT", "")
         side = "BOĞA" if s["side"] == "BOGA" else "AYI"
-        ax.set_title(f"{sym} · {side} · Mum/ATR {s['range_atr']:.2f}", fontsize=6, fontweight="bold",
-                     color="#2e7d32" if s["side"] == "BOGA" else "#c62828", pad=2)
+        tr = (datetime.strptime(s["bar_close_utc"], "%Y-%m-%d %H:%M") + timedelta(hours=3)).strftime("%d.%m %H:%M")
+        ax.set_title(f"{sym} · {side} · Mum/ATR {s['range_atr']:.2f} · mum kapanışı {tr} TSİ (son 50 mum)",
+                     fontsize=11, fontweight="bold",
+                     color="#2e7d32" if s["side"] == "BOGA" else "#c62828", pad=8)
+        fig.tight_layout()
+        fp = f"{root}_{k}{ext}"
+        fig.savefig(fp, dpi=200, facecolor="white")
+        plt.close(fig)
+        out.append(fp)
     if not rows:
-        axes.flat[0].axis("on")
-        axes.flat[0].text(0.5, 0.5, "Trend yönlü sinyal yok", ha="center", va="center", fontsize=7)
-    fig.tight_layout(rect=(0, 0, 1, 0.97), h_pad=0.8, w_pad=0.6)
-    fig.savefig(path, dpi=200, facecolor="white")
-    plt.close(fig)
+        fig, ax = plt.subplots(figsize=(9, 3), dpi=200)
+        ax.axis("off")
+        ax.text(0.5, 0.5, "Trend yönlü sinyal yok", ha="center", va="center", fontsize=12)
+        fp = f"{root}_0{ext}"
+        fig.savefig(fp, dpi=200, facecolor="white")
+        plt.close(fig)
+        out.append(fp)
+    return out
 
 
 def main() -> int:
@@ -618,8 +623,8 @@ def main() -> int:
         print(format_report(signals, errors, now) if args.plain else format_table(signals, errors, now))
         if args.charts:
             try:
-                render_charts(signals, errors, now, args.charts)
-                print(f"\nGRAFIK: {args.charts}")
+                for fp in render_charts(signals, errors, now, args.charts):
+                    print(f"GRAFIK: {fp}")
             except Exception as e:  # noqa: BLE001
                 print(f"\nGRAFIK olusturulamadi: {e}")
         if args.png:
