@@ -516,6 +516,9 @@ def render_png(signals: list[dict], errors: list[str], now: datetime, path: str)
     plt.close(fig)
 
 
+BG = "#fbf7e6"  # hafif loş sarı grafik zemini
+
+
 def render_charts(signals: list[dict], errors: list[str], now: datetime, path: str) -> list[str]:
     """Her sinyal icin son 50 mumun buyuk grafigi; sinyal basina ayri PNG. Dosya yollarini doner."""
     import os
@@ -529,7 +532,8 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
     for k, s in enumerate(rows, 1):
         bars = s["ohlc"]
         import numpy as np
-        fig, ax = plt.subplots(figsize=(9, 4.8), dpi=200)
+        fig, ax = plt.subplots(figsize=(9, 4.8), dpi=200, facecolor=BG)
+        ax.set_facecolor(BG)
         xs = np.arange(len(bars))
         sa = np.array([np.nan if b[5] is None else b[5] for b in bars], dtype=float)
         sb = np.array([np.nan if b[6] is None else b[6] for b in bars], dtype=float)
@@ -564,7 +568,7 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
                      color="#2e7d32" if s["side"] == "BOGA" else "#c62828", pad=8)
         fig.tight_layout()
         fp = f"{root}_{k}{ext}"
-        fig.savefig(fp, dpi=200, facecolor="white")
+        fig.savefig(fp, dpi=200, facecolor=BG)
         plt.close(fig)
         out.append(fp)
     if not rows:
