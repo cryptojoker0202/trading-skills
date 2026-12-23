@@ -79,6 +79,13 @@ def evaluate(name: str, market: str, df: pd.DataFrame, now: datetime, window_min
     if len(df) < EMA_SLOW + 2:
         return None
     df = add_indicators(df)
+    # Ichimoku bulutu (9/26/52, 26 bar ileri kaydirilmis Senkou A/B); sadece bulut cizilir
+    hi9, lo9 = df["High"].rolling(9).max(), df["Low"].rolling(9).min()
+    hi26, lo26 = df["High"].rolling(26).max(), df["Low"].rolling(26).min()
+    hi52, lo52 = df["High"].rolling(52).max(), df["Low"].rolling(52).min()
+    span_a = (((hi9 + lo9) / 2 + (hi26 + lo26) / 2) / 2).shift(26)
+    span_b = ((hi52 + lo52) / 2).shift(26)
+    df = df.assign(SA=span_a, SB=span_b)
     eff_now = now - timedelta(minutes=delay_min)  # gecikmeli veri: mum tamamen gelmeden degerlendirme
     closed = df[df.index + timedelta(hours=1) <= eff_now]
     if len(closed) < 2:
@@ -104,7 +111,9 @@ def evaluate(name: str, market: str, df: pd.DataFrame, now: datetime, window_min
     aligned = (side == "BOGA" and trend == "YUKARI") or (side == "AYI" and trend == "ASAGI")
     rng = bar["High"] - bar["Low"]
     tail = closed.iloc[-50:]
-    ohlc = [[(t + timedelta(hours=3)).strftime("%H:%M"), float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"])]
+    ohlc = [[(t + timedelta(hours=3)).strftime("%H:%M"), float(r["Open"]), float(r["High"]), float(r["Low"]),
+             float(r["Close"]), None if pd.isna(r["SA"]) else float(r["SA"]),
+             None if pd.isna(r["SB"]) else float(r["SB"])]
             for t, r in tail.iterrows()]
     return {
         "ohlc": ohlc,
@@ -519,14 +528,22 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
     out = []
     for k, s in enumerate(rows, 1):
         bars = s["ohlc"]
+        import numpy as np
         fig, ax = plt.subplots(figsize=(9, 4.8), dpi=200)
-        for i, (t, o, h, l, c) in enumerate(bars):
+        xs = np.arange(len(bars))
+        sa = np.array([np.nan if b[5] is None else b[5] for b in bars], dtype=float)
+        sb = np.array([np.nan if b[6] is None else b[6] for b in bars], dtype=float)
+        ax.fill_between(xs, sa, sb, where=sa >= sb, color="#a5d6a7", alpha=0.45, interpolate=True, linewidth=0, zorder=1)
+        ax.fill_between(xs, sa, sb, where=sa < sb, color="#ef9a9a", alpha=0.45, interpolate=True, linewidth=0, zorder=1)
+        ax.plot(xs, sa, color="#43a047", linewidth=0.6, zorder=1)
+        ax.plot(xs, sb, color="#e53935", linewidth=0.6, zorder=1)
+        for i, (t, o, h, l, c, *_rest) in enumerate(bars):
             col = "#2e7d32" if c >= o else "#c62828"
             ax.vlines(i, l, h, color=col, linewidth=0.8)
             ax.add_patch(Rectangle((i - 0.35, min(o, c)), 0.7, max(abs(c - o), 1e-12), color=col))
         last = len(bars) - 1
-        lo = min(b[3] for b in bars)
-        hi = max(b[2] for b in bars)
+        lo = min([b[3] for b in bars] + list(sa[~np.isnan(sa)]) + list(sb[~np.isnan(sb)]))
+        hi = max([b[2] for b in bars] + list(sa[~np.isnan(sa)]) + list(sb[~np.isnan(sb)]))
         pad = (hi - lo) * 0.05 or 1e-9
         ax.set_ylim(lo - pad, hi + pad)
         ax.set_xlim(-1, len(bars))
