@@ -536,7 +536,7 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
         ax.fill_between(xs, sa, sb, where=sa >= sb, color="#a5d6a7", alpha=0.45, interpolate=True, linewidth=0, zorder=1)
         ax.fill_between(xs, sa, sb, where=sa < sb, color="#616161", alpha=0.35, interpolate=True, linewidth=0, zorder=1)
         ax.plot(xs, sa, color="#43a047", linewidth=1.6, zorder=1)  # Senkou Span A: orta kalinlik
-        ax.plot(xs, sb, color="#e53935", linewidth=2.8, zorder=1)  # Senkou Span B: kalin
+        ax.plot(xs, sb, color="#8e24aa", linewidth=2.8, zorder=1)  # Senkou Span B: kalin
         for i, (t, o, h, l, c, *_rest) in enumerate(bars):
             col = "#2e7d32" if c >= o else "#c62828"
             ax.vlines(i, l, h, color=col, linewidth=0.8)
