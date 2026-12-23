@@ -131,7 +131,10 @@ def evaluate(name: str, market: str, df: pd.DataFrame, now: datetime, window_min
 
 # ---------------------------------------------------------------- data: Yahoo
 def fetch_yahoo(tickers: list[str]) -> dict[str, pd.DataFrame]:
+    import tempfile
     import yfinance as yf
+    # Ortak sqlite onbellegi ('database is locked') yerine her calistirmaya ozel onbellek klasoru
+    yf.set_tz_cache_location(tempfile.mkdtemp(prefix="yf_tz_"))
 
     raw = yf.download(
         tickers, period="60d", interval="1h", group_by="ticker",
