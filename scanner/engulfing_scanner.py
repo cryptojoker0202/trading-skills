@@ -538,9 +538,9 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
         ax.plot(xs, sa, color="#43a047", linewidth=1.6, zorder=1)  # Senkou Span A: orta kalinlik
         ax.plot(xs, sb, color="#8e24aa", linewidth=2.8, zorder=1)  # Senkou Span B: kalin
         for i, (t, o, h, l, c, *_rest) in enumerate(bars):
-            col = "#2e7d32" if c >= o else "#c62828"
-            ax.vlines(i, l, h, color=col, linewidth=0.8)
-            ax.add_patch(Rectangle((i - 0.35, min(o, c)), 0.7, max(abs(c - o), 1e-12), color=col))
+            body = "#0d47a1" if c >= o else "#000000"  # yukselis: koyu mavi, dusus: koyu siyah
+            ax.vlines(i, l, h, color="#000000", linewidth=0.8)  # igneler her iki yonde siyah
+            ax.add_patch(Rectangle((i - 0.35, min(o, c)), 0.7, max(abs(c - o), 1e-12), color=body, zorder=3))
         last = len(bars) - 1
         lo = min([b[3] for b in bars] + list(sa[~np.isnan(sa)]) + list(sb[~np.isnan(sb)]))
         hi = max([b[2] for b in bars] + list(sa[~np.isnan(sa)]) + list(sb[~np.isnan(sb)]))
