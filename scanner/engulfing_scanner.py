@@ -534,7 +534,7 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
         sa = np.array([np.nan if b[5] is None else b[5] for b in bars], dtype=float)
         sb = np.array([np.nan if b[6] is None else b[6] for b in bars], dtype=float)
         ax.fill_between(xs, sa, sb, where=sa >= sb, color="#a5d6a7", alpha=0.45, interpolate=True, linewidth=0, zorder=1)
-        ax.fill_between(xs, sa, sb, where=sa < sb, color="#ef9a9a", alpha=0.45, interpolate=True, linewidth=0, zorder=1)
+        ax.fill_between(xs, sa, sb, where=sa < sb, color="#616161", alpha=0.35, interpolate=True, linewidth=0, zorder=1)
         ax.plot(xs, sa, color="#43a047", linewidth=1.6, zorder=1)  # Senkou Span A: orta kalinlik
         ax.plot(xs, sb, color="#e53935", linewidth=2.8, zorder=1)  # Senkou Span B: kalin
         for i, (t, o, h, l, c, *_rest) in enumerate(bars):
