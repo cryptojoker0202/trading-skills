@@ -516,7 +516,7 @@ def render_png(signals: list[dict], errors: list[str], now: datetime, path: str)
     plt.close(fig)
 
 
-BG = "#fbf7e6"  # hafif loş sarı grafik zemini
+BG = "#f7eecb"  # sari tonu, hafif loş zemin
 
 
 def render_charts(signals: list[dict], errors: list[str], now: datetime, path: str) -> list[str]:
