@@ -551,7 +551,7 @@ def render_charts(signals: list[dict], errors: list[str], now: datetime, path: s
         pad = (hi - lo) * 0.05 or 1e-9
         ax.set_ylim(lo - pad, hi + pad)
         ax.set_xlim(-1, len(bars))
-        ax.axvspan(last - 0.5, last + 0.5, color="#fff3c4", zorder=0)
+        ax.axvspan(last - 0.5, last + 0.5, color="#ffb74d", alpha=0.6, zorder=0)
         ticks = [0, len(bars) // 4, len(bars) // 2, 3 * len(bars) // 4, last]
         ax.set_xticks(ticks)
         ax.set_xticklabels([bars[i][0] for i in ticks], fontsize=8)
